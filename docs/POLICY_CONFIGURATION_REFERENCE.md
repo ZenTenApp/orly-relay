@@ -16,6 +16,7 @@ This document provides a definitive reference for all policy configuration optio
 | `protected_required` | ✅ | ❌ | Requires NIP-70 "-" tag |
 | `identifier_regex` | ✅ | ❌ | Validates "d" tag format |
 | `tag_validation` | ✅ | ❌ | Validates tag values with regex |
+| `retention` | ✅ | ❌ | Rejects too-old writes; stored events purged by background sweep |
 | `write_allow` | ✅ | ❌ | Pubkey whitelist for writing |
 | `write_deny` | ✅ | ❌ | Pubkey blacklist for writing |
 | `read_allow` | ❌ | ✅ | Pubkey whitelist for reading |
@@ -453,6 +454,50 @@ Regex patterns for validating specific tag values. Only validates tags that are 
 
 ---
 
+### Storage Fields
+
+#### `retention`
+**Type**: `string` (ISO-8601 duration, or `"forever"`)
+**Applies to**: Write (rejection) and stored events (background purge)
+
+How long stored events are kept, measured from the event's `created_at`. Use it to bound storage when clients publish without NIP-40 `expiration` tags.
+
+**Resolution per kind** (unlike other fields, `retention` is inherited from `global`):
+1. The kind's own rule `retention`, if set
+2. Otherwise `global.retention`
+3. Otherwise events are kept forever (the default)
+
+`"forever"` on a kind exempts it from a global limit.
+
+**Effects**:
+- **Write**: events whose `created_at` is already older than the kind's cutoff are rejected with `blocked: event older than retention window`.
+- **Background purge**: every 10 minutes the relay deletes stored events past their kind's cutoff, kind by kind via the kind/`created_at` index. It deletes in batches of 5000, keeps going until nothing is left past the cutoff, and stops before the next cycle is due. Each run logs `retention: deleted N, failed F, M remaining deferred, took T`.
+- A NIP-40 `expiration` tag later than the cutoff does **not** extend retention; earlier expirations still delete earlier via the expiration sweep.
+
+**Values**:
+- Must be a positive ISO-8601 duration (`P30D`, `P7D`, `PT12H`) or `"forever"`. `P0D` and non-ISO strings (`"30 days"`) are rejected on policy validation.
+- An unparseable value read from the file at startup is logged and ignored (events kept), never treated as "delete".
+
+```json
+{
+  "global": { "retention": "P30D" },
+  "rules": {
+    "0":    { "description": "Profiles kept forever", "retention": "forever" },
+    "3":    { "description": "Contact lists kept forever", "retention": "forever" },
+    "1059": { "description": "Gift wraps kept 7 days", "retention": "P7D" }
+  }
+}
+```
+
+> **Notes**
+> - Requires `ORLY_POLICY_ENABLED=true` and the Badger database backend. With policy disabled the relay logs `retention: policy disabled ... sweep inactive`.
+> - Replaceable/addressable kinds (0, 3, 10000–19999, 30000–39999) are often published once and kept for years. Under a flat global limit they disappear after the window; exempt them with `"forever"` if clients rely on them.
+> - Changing `retention` via a kind 12345 policy event applies at the next sweep. Edits to `policy.json` on disk need a relay restart.
+> - Policy admins cannot add or shorten `retention` (global or per kind); only owners can.
+> - Deleted data is reclaimed from disk by Badger compaction / value-log GC, not immediately.
+
+---
+
 ### Script Configuration
 
 #### `script`
@@ -616,6 +661,8 @@ NOTE: Scripts are NOT executed for read operations
 ### Global Rules Are Additive
 
 Global rules are always evaluated **in addition to** kind-specific rules. They cannot be overridden at the kind level.
+
+**Exception — `retention`**: a kind's own `retention` replaces `global.retention` for that kind (it may be longer, shorter, or `"forever"`).
 
 ### Implicit Kind Whitelist
 

@@ -330,6 +330,9 @@ EOF
   "kind": {
     "whitelist": [4]
   },
+  "global": {
+    "retention": "P30D"
+  },
   "rules": {
     "4": {
       "description": "Nostr DM events",
