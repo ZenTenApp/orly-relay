@@ -192,6 +192,31 @@ When set, events **must** have an `expiration` tag, and the expiry time must be 
 }
 ```
 
+#### Event Retention
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `retention` | string | How long stored events are kept, from `created_at`. ISO-8601 duration (`P30D`) or `"forever"`. |
+
+Unlike other fields, a kind without its own `retention` inherits `global.retention`; with neither set, events are kept forever. `"forever"` exempts a kind from a global limit.
+
+- Writes already older than the cutoff are rejected: `blocked: event older than retention window`.
+- Every 10 minutes the relay purges stored events past their kind's cutoff (batches of 5000, until none remain or the next cycle is due), logging `retention: deleted N, failed F, M remaining deferred, took T`.
+- An `expiration` tag later than the cutoff does not extend retention.
+- Requires the Badger backend. Policy admins cannot add or shorten it; only owners can.
+
+```json
+{
+  "global": { "retention": "P30D" },
+  "rules": {
+    "0": { "retention": "forever" },
+    "1059": { "retention": "P7D" }
+  }
+}
+```
+
+See [POLICY_CONFIGURATION_REFERENCE.md](../../docs/POLICY_CONFIGURATION_REFERENCE.md#retention) for details.
+
 #### Required Tags
 
 | Field | Type | Description |
@@ -326,7 +351,7 @@ See [Policy Scripts](#policy-scripts) for details.
 
 ## ISO-8601 Duration Format
 
-The `max_expiry_duration` field uses strict ISO-8601 duration format, parsed by the [sosodev/duration](https://github.com/sosodev/duration) library.
+The `max_expiry_duration` and `retention` fields use strict ISO-8601 duration format (`retention` additionally accepts `"forever"` and must be positive), parsed by the [sosodev/duration](https://github.com/sosodev/duration) library.
 
 ### Format
 
@@ -700,6 +725,7 @@ Send a kind 12345 event with the new policy as JSON content:
 ### Security
 
 - Only pubkeys in `policy_admins` can update policy
+- Policy admins cannot add or shorten `retention` (it purges stored events); only owners can
 - Invalid JSON or configuration is rejected (existing policy preserved)
 - All updates are logged for audit purposes
 

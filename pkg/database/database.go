@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
@@ -58,6 +59,11 @@ type D struct {
 	// Query semaphore limits concurrent database queries to prevent memory exhaustion.
 	// Each query with iterators consumes significant memory; this prevents OOM under load.
 	querySem chan struct{}
+
+	// deleteMu serializes event deletions. Concurrent DeleteEventBySerial
+	// transactions from the GC, expiration and retention sweeps can trigger
+	// Badger "assignment to entry in nil map" panics (see pkg/storage/gc.go).
+	deleteMu sync.Mutex
 }
 
 // SetRateLimiter sets the rate limiter for controlling memory during import/export

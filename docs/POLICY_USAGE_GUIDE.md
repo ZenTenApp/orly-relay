@@ -467,6 +467,28 @@ At startup, the application should:
 
 **Note:** The relay will NOT automatically fail to start if follow list events are missing. The application layer should implement this validation if desired.
 
+#### retention
+
+Bounds how long the relay stores events, measured from `created_at`. Use it instead of `max_expiry_duration` when clients publish without NIP-40 `expiration` tags: their events are accepted, then purged once they age out.
+
+```json
+{
+  "global": { "retention": "P30D" },
+  "rules": {
+    "0":    { "description": "Profiles", "retention": "forever" },
+    "1059": { "description": "Gift wraps", "retention": "P7D" }
+  }
+}
+```
+
+- Value: ISO-8601 duration (`P30D`, `PT12H`) or `"forever"`. Must be positive.
+- A kind without its own `retention` inherits `global.retention`; with neither, events are kept forever.
+- Writes already older than the cutoff are rejected (`blocked: event older than retention window`).
+- A background sweep runs every 10 minutes and deletes events past their kind's cutoff, in batches of 5000, until none remain or the next cycle is due. The relay keeps serving REQ/EVENT while it runs. Watch for `retention: deleted N, failed F, M remaining deferred, took T` in the logs; a large first backlog clears over several cycles.
+- A later `expiration` tag does not extend retention.
+- Needs `ORLY_POLICY_ENABLED=true` and the Badger backend. After editing `policy.json` on disk, restart the relay; kind 12345 updates apply at the next sweep.
+- Only owners can add or shorten `retention`; policy admins cannot.
+
 ### Combining New Fields
 
 The new fields can be combined with each other and with existing fields:

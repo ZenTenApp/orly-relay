@@ -417,6 +417,36 @@ nak decode npub1...
    sudo journalctl -u orly -f | grep -E "(policy script|script)"
    ```
 
+### Issue 6: Old Events Not Being Purged (`retention`)
+
+**Symptoms:**
+- `retention` is set but events older than the window are still returned
+
+**Solution:**
+
+1. **Check the policy loaded retention** (logged at startup / reload):
+   ```bash
+   sudo journalctl -u orly | grep "policy: retention"
+   # policy: retention global=2592000s, 2 kind override(s)
+   ```
+   Missing line: retention is unset, or the value was invalid (look for `ignoring global retention` / `ignoring retention for kind`).
+
+2. **Check the sweep is active**:
+   ```bash
+   sudo journalctl -u orly | grep "retention:"
+   ```
+   - `retention: policy disabled ... sweep inactive` → set `ORLY_POLICY_ENABLED=true`
+   - `not supported by this database backend` → retention requires Badger
+   - `retention: deleted N, failed F, M remaining deferred, took T` → working; a nonzero `remaining` clears over the next cycles
+
+3. **Wait for a cycle**: the first sweep runs 10 minutes after startup.
+
+4. **Restart after editing the file**: `policy.json` edits on disk are only read at startup.
+
+5. **Check the kind's effective value**: a kind's own `retention` (including `"forever"`) overrides `global.retention`.
+
+**Writes rejected with `blocked: event older than retention window`**: the event's `created_at` is older than its kind's retention. This is expected (e.g. re-broadcasts of old events).
+
 ## Testing Your Policy Configuration
 
 ### Test 1: Kind Whitelist

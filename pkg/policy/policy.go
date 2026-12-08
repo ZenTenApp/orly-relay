@@ -140,6 +140,11 @@ type Constraints struct {
 	ProtectedRequired bool `json:"protected_required,omitempty"`
 	// Privileged means event is only sent to authenticated parties.
 	Privileged bool `json:"privileged,omitempty"`
+	// Retention is how long stored events are kept, as an ISO-8601 duration
+	// ("P30D") or "forever". Kinds without it inherit the global value; with
+	// neither set, events are kept forever. Older events are rejected on write
+	// and purged by the relay's background retention sweep.
+	Retention string `json:"retention,omitempty"`
 
 	// Parsed cache (internal, not serialized)
 	maxExpirySeconds *int64
@@ -644,6 +649,9 @@ type P struct {
 	// manager handles policy script execution.
 	// Unexported to enforce use of public API methods (CheckPolicy, IsEnabled).
 	manager *PolicyManager
+
+	// retention is the parsed retention snapshot, swapped atomically on reload.
+	retention retentionPtr
 }
 
 // pJSON is a shadow struct for JSON unmarshalling with exported fields.
@@ -759,6 +767,7 @@ func New(policyJSON []byte) (p *P, err error) {
 		rule.populateBinaryCache()
 		p.rules[kind] = rule // Store the modified copy back
 	}
+	p.buildRetention()
 
 	return
 }
@@ -1408,6 +1417,7 @@ func (p *P) LoadFromFile(configPath string) error {
 		rule.populateBinaryCache()
 		p.rules[kind] = rule // Update the map with the modified rule
 	}
+	p.buildRetention()
 
 	return nil
 }
@@ -1474,6 +1484,14 @@ func (p *P) checkPolicyInner(
 	// ==========================================================================
 	if kindsOK, kindsReason := p.checkKindsPolicy(access, ev.Kind); !kindsOK {
 		return false, kindsReason, nil
+	}
+
+	// Reject writes already past the kind's retention window: they would be
+	// purged by the next retention sweep anyway.
+	if access == "write" {
+		if c := p.retention.Load().Cutoff(ev.Kind, time.Now().Unix()); c > 0 && ev.CreatedAt < c {
+			return deny("blocked", "event older than retention window")
+		}
 	}
 
 	// ==========================================================================
@@ -2281,6 +2299,9 @@ func (p *P) ValidateJSON(policyJSON []byte) error {
 				return fmt.Errorf("invalid max_expiry_duration %q in kind %d: %v (format must be ISO-8601 duration, e.g. \"PT10M\" for 10 minutes, \"P7D\" for 7 days, \"P1DT12H\" for 1 day 12 hours)", rule.MaxExpiryDuration, kind, err)
 			}
 		}
+		if err := validateRetention(rule.Retention, fmt.Sprintf("kind %d", kind)); err != nil {
+			return err
+		}
 		// Validate FollowsWhitelistAdmins pubkeys
 		for _, admin := range rule.FollowsWhitelistAdmins {
 			if len(admin) != 64 {
@@ -2311,6 +2332,10 @@ func (p *P) ValidateJSON(policyJSON []byte) error {
 		if _, err := parseDuration(tempPolicy.Global.MaxExpiryDuration); err != nil {
 			return fmt.Errorf("invalid max_expiry_duration %q in global rule: %v (format must be ISO-8601 duration, e.g. \"PT10M\" for 10 minutes, \"P7D\" for 7 days, \"P1DT12H\" for 1 day 12 hours)", tempPolicy.Global.MaxExpiryDuration, err)
 		}
+	}
+
+	if err := validateRetention(tempPolicy.Global.Retention, "global rule"); err != nil {
+		return err
 	}
 
 	// Validate global rule FollowsWhitelistAdmins pubkeys
@@ -2382,6 +2407,7 @@ func (p *P) Reload(policyJSON []byte, configPath string) error {
 		rule.populateBinaryCache()
 		p.rules[kind] = rule
 	}
+	p.buildRetention()
 
 	// Step 6: Save to file (atomic write)
 	if err := p.SaveToFile(configPath); err != nil {
@@ -2931,6 +2957,10 @@ func (p *P) ValidatePolicyAdminUpdate(policyJSON []byte, adminPubkey []byte) err
 //   - ADD new required tags (restrictions)
 //   - BLACKLIST owners or other policy admins
 func (p *P) validateNoPermissionReduction(newPolicy *P) error {
+	if retentionShorter(newPolicy.Global.Retention, p.Global.Retention) {
+		return fmt.Errorf("cannot shorten global retention (only owners can add restrictions)")
+	}
+
 	// Check kind whitelist - new policy must include all current whitelisted kinds
 	for _, kind := range p.Kind.Whitelist {
 		found := false
@@ -3005,6 +3035,11 @@ func (p *P) validateNoPermissionReduction(newPolicy *P) error {
 			if *newRule.MaxAgeOfEvent < *currentRule.MaxAgeOfEvent {
 				return fmt.Errorf("cannot reduce max_age_of_event for kind %d from %d to %d", kind, *currentRule.MaxAgeOfEvent, *newRule.MaxAgeOfEvent)
 			}
+		}
+
+		// Check retention - shortening or adding it purges stored events
+		if retentionShorter(orDefault(newRule.Retention, newPolicy.Global.Retention), orDefault(currentRule.Retention, p.Global.Retention)) {
+			return fmt.Errorf("cannot shorten retention for kind %d (only owners can add restrictions)", kind)
 		}
 
 		// Check must_have_tags - cannot add new required tags (more restrictive)

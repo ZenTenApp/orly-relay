@@ -72,6 +72,8 @@ func (d *D) DeleteEventBySerial(
 	authorSerial, _ = d.GetPubkeySerial(ev.Pubkey)
 
 	// Delete the event and all its indexes in a transaction
+	d.deleteMu.Lock()
+	defer d.deleteMu.Unlock()
 	err = d.Update(
 		func(txn *badger.Txn) (err error) {
 			// Delete the event
